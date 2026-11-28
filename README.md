@@ -57,3 +57,7 @@ Spin up isolated dependencies, await health checks, run functional/contract/chao
 ```bash
 docker compose up --build --abort-on-container-exit --exit-code-from test-runner
 ```
+
+## How this was built
+
+I built this project with AI coding assistants (Claude Code). I designed the test strategy, reviewed every change before it was merged, and can explain what each test checks and why it is there.
