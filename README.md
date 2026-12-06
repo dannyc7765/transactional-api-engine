@@ -89,4 +89,4 @@ More open items are listed at the end of [INCIDENTS.md](INCIDENTS.md#open-items)
 
 ## How this was built
 
-I built this project with AI coding assistants (Claude Code). I designed the test strategy, reviewed the code, and can explain what each test checks and why it is there.
+Built with Claude Code. I directed the requirements and reviewed the changes. See [AI-LOG.md](AI-LOG.md).
