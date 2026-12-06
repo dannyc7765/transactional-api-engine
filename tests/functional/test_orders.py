@@ -42,7 +42,7 @@ def test_insufficient_funds_state_rollback(api_client, db_client, make_db_user, 
     res = api_client._client.post(
         PURCHASE, json={"product_id": product_id, "quantity": 2}, headers=auth_headers(user_id)
     )
-    assert res.status_code == 400
+    assert res.status_code == 402
 
     # Database Dual-Verification: balance and stock unchanged, no orders persisted
     assert db_client.get_user_balance(UUID(user_id)) == Decimal("25.00")
