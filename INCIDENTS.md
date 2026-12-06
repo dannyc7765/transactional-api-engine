@@ -347,7 +347,7 @@ cp: cannot create directory 'allure-results/history': Permission denied
 - **Type:** System defect + test gap
 - **Status:** Resolved
 
-**Trigger.** Review of the open item "client-supplied price on `POST /orders`".
+**Trigger.** Found in a separate AI code review (Claude, in chat), not by me and not by the tests. The review looked at the open item "client-supplied price on `POST /orders`".
 
 **Impact.** Two endpoints moved money. `POST /orders` debited `price * quantity` with `price` taken from the request body, so any caller could buy anything for $0.01. `POST /api/v1/orders/purchase` used the server-side price but had no `quantity`, and because `PurchaseRequest` ignored unknown fields, a client that sent `quantity: 3` (or a `price`) got a `201` for one unit at list price with no error.
 
@@ -373,7 +373,7 @@ cp: cannot create directory 'allure-results/history': Permission denied
 - **Type:** System defect
 - **Status:** Resolved
 
-**Trigger.** Review of authentication on the purchase endpoint.
+**Trigger.** Found in a separate AI code review (Claude, in chat), not by me and not by the tests. The review looked at authentication on the purchase endpoint.
 
 **Impact.** `POST /api/v1/orders/purchase` took `user_id` from the request body and required no credentials. Anyone who knew or guessed a user id could spend that user's wallet. The only JWT check in the API guarded a demo endpoint, `/api/v1/secure/data`, that touched no data.
 
