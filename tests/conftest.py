@@ -95,11 +95,36 @@ def make_db_user(db_client: DatabaseClient):
 
 
 @pytest.fixture
-def limited_item(db_client: DatabaseClient):
-    product_id = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
-    db_client.reset_product_stock(product_id, stock=1)
-    yield product_id
-    db_client.reset_product_stock(product_id, stock=1)
+def make_product(db_client: DatabaseClient):
+    """Create a product owned by this test, with a chosen price and stock. Deleted, with its orders, on teardown."""
+    created: list[str] = []
+
+    def _make(price: str = "10.00", stock: int = 1) -> str:
+        product_id = f"test-{uuid.uuid4()}"
+        with db_client.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO products (product_id, name, price, stock) VALUES (%s, %s, %s, %s);",
+                    (product_id, f"Test product {product_id[-8:]}", price, stock),
+                )
+            conn.commit()
+        created.append(product_id)
+        return product_id
+
+    yield _make
+
+    with db_client.get_connection() as conn:
+        with conn.cursor() as cur:
+            for product_id in created:
+                cur.execute("DELETE FROM orders WHERE item_id = %s;", (product_id,))
+                cur.execute("DELETE FROM products WHERE product_id = %s;", (product_id,))
+        conn.commit()
+
+
+@pytest.fixture
+def limited_item(make_product) -> str:
+    """A $10.00 product with exactly one unit in stock."""
+    return make_product(price="10.00", stock=1)
 
 
 def pytest_collection_modifyitems(items):

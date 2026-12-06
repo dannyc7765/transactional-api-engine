@@ -15,3 +15,6 @@ class ProductResponse(BaseModel):
 class PurchaseRequest(BaseModel):
     user_id: UUID
     product_id: str = Field(min_length=1, max_length=100)
+    quantity: int = Field(default=1, gt=0, le=1000)
+
+    model_config = ConfigDict(extra="forbid")

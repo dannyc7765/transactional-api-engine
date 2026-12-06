@@ -37,6 +37,7 @@ Each entry follows the same structure: **Trigger, Impact, Root Cause, Mitigation
 | [INC-023](#inc-023-secret-scanner-flagged-expired-test-jwts-in-published-allure-data) | Secret scanner flagged expired test JWTs in published Allure data | Low | Security hygiene | Resolved |
 | [INC-024](#inc-024-ci-metadata-steps-failed-on-root-owned-test-results) | CI metadata steps failed on root-owned test results | Low | CI/CD | Resolved |
 | [INC-025](#inc-025-wallet-balances-were-floats-at-the-api-and-test-boundary) | Wallet balances were floats at the API and test boundary | Low | Correctness | Resolved |
+| [INC-026](#inc-026-two-money-paths-one-trusting-a-client-supplied-price) | Two money paths, one trusting a client-supplied price | **Critical** | System defect + test gap | Resolved |
 
 ---
 
@@ -885,6 +886,32 @@ cp: cannot create directory 'allure-results/history': Permission denied
 
 **Lesson.** Finish a type migration across every layer that touches the value, including test helpers, or the old type survives where nobody is looking.
 
+## INC-026: Two money paths, one trusting a client-supplied price
+
+- **Date:** 2026-12-05
+- **Severity:** Critical
+- **Type:** System defect + test gap
+- **Status:** Resolved
+
+**Trigger.** Review of the open item "client-supplied price on `POST /orders`".
+
+**Impact.** Two endpoints moved money. `POST /orders` debited `price * quantity` with `price` taken from the request body, so any caller could buy anything for $0.01. `POST /api/v1/orders/purchase` used the server-side price but had no `quantity`, and because `PurchaseRequest` ignored unknown fields, a client that sent `quantity: 3` (or a `price`) got a `201` for one unit at list price with no error.
+
+**Root cause.** The purchase endpoint was hardened (INC-014, INC-022) while the older order endpoint kept its client-priced design. Strict contracts (INC-003) were applied to the order models only. Several tests also shared the one product seeded in `init.sql` and reset its stock between runs.
+
+**Fix.**
+
+- `POST /orders` and `OrderCreateRequest` are removed. There were no external callers, so the breaking change was free.
+- The purchase endpoint takes `quantity` (1 to 1000, default 1), checks `stock >= quantity` (`409`) and `balance >= price * quantity` (`400`) under the existing user -> product row locks, and records the real quantity and total.
+- `PurchaseRequest` uses `extra="forbid"`, so an unknown field is a `422`.
+- The schema enforces `CHECK (price > 0)` on `products` and a foreign key from `orders.item_id` to `products.product_id`, so the database itself rejects a free or negative-price product and an order for a product that does not exist.
+- The purchase endpoint returns `order_id`, `product_id`, `quantity`, `total_amount` and `status` through a `PurchaseResponse` model.
+- The `make_product` fixture creates a product with a chosen price and stock for each test and deletes it, with its orders, on teardown. The seeded product is gone from `init.sql`.
+
+**Verification.** The wallet concurrency test now buys a seeded $30 product with 100 in stock: 10 concurrent purchases on a $100 wallet give exactly 3 `201`s, 7 `400`s, a `$10.00` balance and stock of 97. New tests cover multi-unit oversell under concurrency, invalid quantities, unknown fields (with a positive control), quantity above stock, the removed endpoint, the response body, and the price and foreign-key constraints, which are exercised directly against the database. The tests were committed first and 17 failed against the old code. A further test, for the removed endpoint, passed on the old code because it used an unknown user and got a 404 for that reason; it was rewritten to use a funded user, and then it failed with a 201. 48 of 48 tests pass.
+
+**Lesson.** Two paths that move money are two attack surfaces. Hardening one does not harden the other.
+
 ## Design notes
 
 The reasoning behind the fixes, in the form it usually comes up in review.
@@ -892,7 +919,7 @@ The reasoning behind the fixes, in the form it usually comes up in review.
 - **Pessimistic vs optimistic locking.** `SELECT ... FOR UPDATE` serializes writers on the contested row. For a scarce item with many simultaneous buyers ([INC-014](#inc-014-concurrent-purchases-oversold-inventory)), optimistic version checks would mostly fail and retry, so the lock is cheaper and gives losing requests a deterministic `409`.
 - **Isolation level.** Under the default `READ COMMITTED`, two transactions can read the same row state unless one takes a lock, which is exactly the INC-014 race. A targeted row lock fixes it without moving the whole system to `SERIALIZABLE`.
 - **Lock ordering.** The purchase endpoint always takes the user row lock before the product row lock ([INC-022](#inc-022-purchase-endpoint-never-charged-the-wallet)). Requests from the same user serialize on the user row, requests from different users contend only on the product row, and no code path takes the locks in the opposite order, so there is no lock cycle.
-- **Contract strictness.** Unknown fields fail validation on the order models ([INC-003](#inc-003-contract-tests-failing-on-pydantic-v2-defaults-and-brittle-assertions)) so schema drift is caught at the boundary. Extending that to the remaining models is an open item.
+- **Contract strictness.** Unknown fields fail validation on the order and purchase models ([INC-003](#inc-003-contract-tests-failing-on-pydantic-v2-defaults-and-brittle-assertions), [INC-026](#inc-026-two-money-paths-one-trusting-a-client-supplied-price)) so schema drift is caught at the boundary. Extending that to the remaining models is an open item.
 
 ## Operational rules
 
@@ -916,7 +943,6 @@ These rules came out of the incidents above.
 
 Known gaps, listed so they are decisions and not surprises.
 
-- **Client-supplied price on `POST /orders`.** Validated to be positive but not verified against `products`. Fix: look the price up server-side.
 - **No database CHECK on `orders.total_amount`.** The application now rejects negative totals, but the schema would still accept one. Fix: `CHECK (total_amount >= 0)`.
 - **No idempotency keys.** A retried order request creates a second order.
 - **In-process rate limiter.** State lives in one process, so it is only correct with a single worker. A shared store (for example Redis) is required to scale out.
@@ -925,6 +951,6 @@ Known gaps, listed so they are decisions and not surprises.
 - **No static analysis.** No `mypy`/`pyright` or `ruff` is configured, so interface mismatches like INC-010 are caught at test runtime instead of before it.
 - **No fault-injection check on dual verification.** The database assertions have not been proven to fail when the database misbehaves (for example a trigger that silently suppresses an update).
 - **Test-only secrets are committed in `docker-compose.yml`.** The database password and `JWT_SECRET` are acceptable for a hermetic test harness. A deployed service would inject them from a secret store.
-- **`extra="forbid"` is only on the order models.** `UserCreateRequest`, `UserResponse`, `PurchaseRequest`, and `ProductResponse` still ignore unknown fields.
+- **`extra="forbid"` is only on `OrderResponse` and `PurchaseRequest`.** `UserCreateRequest`, `UserResponse`, and `ProductResponse` still ignore unknown fields.
 - **`contents: write` is granted to the whole workflow.** It should be scoped to the deploy job only.
 - **Old Allure report data on `gh-pages` still contains the expired test tokens.** They are allowlisted in `.gitleaks.toml`, not removed from history.

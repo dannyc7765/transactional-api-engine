@@ -2,6 +2,7 @@ import uuid
 import pytest
 from pydantic import ValidationError
 from src.models.order import OrderResponse
+from src.models.product import PurchaseRequest
 from src.models.user import UserCreateRequest
 
 @pytest.mark.contract
@@ -60,3 +61,11 @@ class TestContractIntegrity:
         errors = exc.value.errors()
         failed_fields = [e["loc"][0] for e in errors]
         assert "status" in failed_fields
+
+    def test_purchase_request_rejects_unknown_field(self):
+        valid = {"user_id": str(uuid.uuid4()), "product_id": "p-1", "quantity": 2}
+        assert PurchaseRequest.model_validate(valid).quantity == 2  # positive control
+
+        with pytest.raises(ValidationError) as exc:
+            PurchaseRequest.model_validate({**valid, "price": "0.01"})
+        assert [e["type"] for e in exc.value.errors()] == ["extra_forbidden"]

@@ -14,6 +14,7 @@ def test_purchase_charges_wallet_and_decrements_stock(api_client, make_db_user, 
     res = api_client._client.post(PURCHASE, json={"user_id": user_id, "product_id": limited_item})
 
     assert res.status_code == 201
+    assert Decimal(res.json()["total_amount"]) == Decimal("10.00")
     assert db_client.get_user_balance(uuid.UUID(user_id)) == Decimal("90.00")
     assert db_client.get_product_stock(limited_item) == 0
     order = db_client.get_order_by_id(uuid.UUID(res.json()["order_id"]))

@@ -99,12 +99,3 @@ class DatabaseClient:
             if not row:
                 raise ValueError(f"Product {product_id} not found")
             return int(row["stock"])
-
-    def reset_product_stock(self, product_id: str, stock: int = 1) -> None:
-        with self.get_connection() as conn:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    "UPDATE products SET stock = %s WHERE product_id = %s;",
-                    (stock, str(product_id)),
-                )
-            conn.commit()
