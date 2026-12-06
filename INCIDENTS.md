@@ -969,7 +969,7 @@ These rules came out of the incidents above.
 Known gaps, listed so they are decisions and not surprises.
 
 - **No database CHECK on `orders.total_amount`.** The application now rejects negative totals, but the schema would still accept one. Fix: `CHECK (total_amount >= 0)`.
-- **No idempotency keys.** A retried order request creates a second order.
+- **Idempotency keys are optional.** A client that omits `Idempotency-Key` and retries still creates a second order.
 - **In-process rate limiter.** The purchase limit (per user, sliding window) lives in one process, so it is only correct with a single worker. A shared store (for example Redis) is required to scale out. `POST /auth/token` has no rate limit yet.
 - **`UserResponse.user_id` is still `UUID | str`.** Tighten it to `UUID` now that the INC-009 workaround is no longer needed.
 - **Host database port is hardcoded** as `5439:5432` in `docker-compose.yml`. Parameterize it as `${DB_PORT:-5439}:5432`.

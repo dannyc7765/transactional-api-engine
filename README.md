@@ -50,7 +50,7 @@ The suite is organized into three tagged suites (`pytest -m chaos|functional|con
 |------|---------|
 | `401` | Missing, malformed, expired or forged bearer token |
 | `429` | Purchase rate limit exceeded for this user (`Retry-After` header set) |
-| `422` | Invalid body: unknown field, missing `product_id`, quantity outside 1 to 1000 |
+| `422` | Invalid body (unknown field, missing `product_id`, quantity outside 1 to 1000), an empty or over-long `Idempotency-Key`, or a key reused with a different body |
 | `404` | The token's user, or the product, does not exist |
 | `409` | Not enough stock for the requested quantity |
 | `402` | Not enough money in the wallet for price x quantity |
@@ -64,7 +64,7 @@ Insufficient funds is always `402`, never `400` or `422`: `422` is reserved for 
 * There is one money path, `POST /api/v1/orders/purchase`. The price is always read from the locked `products` row, never taken from the client, and unknown request fields are rejected with `422`.
 * Lock order is always user -> product to avoid deadlocks.
 * The rate limiter is in-process (single worker only); a shared store such as Redis is needed for horizontal scale.
-* No idempotency keys: a retried order creates a second order.
+* Optional `Idempotency-Key` header on purchase, unique per user: a retry with the same key and body returns the original order (same `order_id`, `201`) without charging again.
 * Test credentials in `docker-compose.yml` are fixtures for the hermetic harness; secret scanning runs in CI (`.gitleaks.toml`).
 
 ## Local Pipeline Execution
