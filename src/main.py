@@ -1,31 +1,24 @@
-import asyncio
 import os
-import time
-from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import psycopg2
-from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, status
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 
-from src.auth import DUMMY_HASH, TOKEN_TTL_SECONDS, create_access_token, current_user_id, hash_password, verify_password
+from src.auth import DUMMY_HASH, TOKEN_TTL_SECONDS, create_access_token, hash_password, verify_password
 from src.models.order import OrderStatus, PurchaseResponse
 from src.models.product import PurchaseRequest
 from src.models.user import TokenRequest, TokenResponse, UserCreateRequest, UserResponse
+from src.rate_limit import limit_purchases
 
 DB_HOST = os.getenv("DB_HOST", "127.0.0.1")
 DB_PORT = int(os.getenv("DB_PORT", "5439"))
 DB_NAME = os.getenv("DB_NAME", "engine_db")
 DB_USER = os.getenv("DB_USER", "test_user")
 DB_PASSWORD = os.getenv("DB_PASSWORD", "test_password")
-
-RATE_LIMIT_STORE = defaultdict(list)
-RATE_LIMIT_CAPACITY = 30
-RATE_LIMIT_WINDOW = 2.0
 
 _pool: ThreadedConnectionPool | None = None
 
@@ -56,20 +49,6 @@ def db_conn():
         raise
     finally:
         _pool.putconn(conn)
-
-
-@app.middleware("http")
-async def rate_limiting_middleware(request: Request, call_next):
-    if request.url.path.startswith("/api/v1/limited"):
-        client_ip = request.client.host if request.client else "unknown"
-        now = time.time()
-        RATE_LIMIT_STORE[client_ip] = [ts for ts in RATE_LIMIT_STORE[client_ip] if now - ts < RATE_LIMIT_WINDOW]
-
-        if len(RATE_LIMIT_STORE[client_ip]) >= RATE_LIMIT_CAPACITY:
-            return JSONResponse(status_code=status.HTTP_429_TOO_MANY_REQUESTS, content={"detail": "Rate limit exceeded"})
-        RATE_LIMIT_STORE[client_ip].append(now)
-
-    return await call_next(request)
 
 
 @app.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
@@ -103,7 +82,7 @@ def issue_token(payload: TokenRequest):
 
 
 @app.post("/api/v1/orders/purchase", response_model=PurchaseResponse, status_code=status.HTTP_201_CREATED)
-def purchase_product(request: PurchaseRequest, user_id: UUID = Depends(current_user_id)):
+def purchase_product(request: PurchaseRequest, user_id: UUID = Depends(limit_purchases)):
     with db_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         # Lock order is always user -> product. Consistent ordering is what prevents deadlocks.
         cur.execute("SELECT wallet_balance FROM users WHERE user_id = %s FOR UPDATE;", (str(user_id),))
@@ -139,14 +118,3 @@ def purchase_product(request: PurchaseRequest, user_id: UUID = Depends(current_u
         order_id=order_id, product_id=request.product_id, quantity=request.quantity,
         total_amount=total_amount, status=OrderStatus.CONFIRMED,
     )
-
-
-@app.get("/api/v1/limited/resource")
-def rate_limited_endpoint():
-    return {"message": "Success within quota"}
-
-
-@app.get("/api/v1/chaos/delay")
-async def delayed_endpoint():
-    await asyncio.sleep(2.0)
-    return {"status": "delayed_ok"}
