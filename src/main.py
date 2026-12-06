@@ -4,27 +4,24 @@ import time
 from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-import jwt
 import psycopg2
-from fastapi import FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 
+from src.auth import DUMMY_HASH, TOKEN_TTL_SECONDS, create_access_token, current_user_id, hash_password, verify_password
 from src.models.order import OrderStatus, PurchaseResponse
 from src.models.product import PurchaseRequest
-from src.models.user import UserCreateRequest, UserResponse
+from src.models.user import TokenRequest, TokenResponse, UserCreateRequest, UserResponse
 
 DB_HOST = os.getenv("DB_HOST", "127.0.0.1")
 DB_PORT = int(os.getenv("DB_PORT", "5439"))
 DB_NAME = os.getenv("DB_NAME", "engine_db")
 DB_USER = os.getenv("DB_USER", "test_user")
 DB_PASSWORD = os.getenv("DB_PASSWORD", "test_password")
-
-JWT_SECRET = os.environ["JWT_SECRET"]
-JWT_ALGORITHM = "HS256"
 
 RATE_LIMIT_STORE = defaultdict(list)
 RATE_LIMIT_CAPACITY = 30
@@ -82,19 +79,34 @@ def create_user(payload: UserCreateRequest):
     try:
         with db_conn() as conn, conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO users (user_id, username, email, wallet_balance) VALUES (%s, %s, %s, %s);",
-                (str(user_id), payload.username, payload.email, deposit),
+                "INSERT INTO users (user_id, username, email, password_hash, wallet_balance) VALUES (%s, %s, %s, %s, %s);",
+                (str(user_id), payload.username, payload.email, hash_password(payload.password), deposit),
             )
     except psycopg2.errors.UniqueViolation:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username or email already exists")
     return UserResponse(user_id=user_id, username=payload.username, email=payload.email, wallet_balance=deposit)
 
 
+@app.post("/auth/token", response_model=TokenResponse)
+def issue_token(payload: TokenRequest):
+    with db_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT user_id, password_hash FROM users WHERE username = %s;", (payload.username,))
+        user = cur.fetchone()
+    # Always run one hash comparison so an unknown username is not faster than a wrong password.
+    password_ok = verify_password(payload.password, user["password_hash"] if user else DUMMY_HASH)
+    if not user or not password_ok:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return TokenResponse(access_token=create_access_token(user["user_id"]), expires_in=TOKEN_TTL_SECONDS)
+
+
 @app.post("/api/v1/orders/purchase", response_model=PurchaseResponse, status_code=status.HTTP_201_CREATED)
-def purchase_product(request: PurchaseRequest):
+def purchase_product(request: PurchaseRequest, user_id: UUID = Depends(current_user_id)):
     with db_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         # Lock order is always user -> product. Consistent ordering is what prevents deadlocks.
-        cur.execute("SELECT wallet_balance FROM users WHERE user_id = %s FOR UPDATE;", (str(request.user_id),))
+        cur.execute("SELECT wallet_balance FROM users WHERE user_id = %s FOR UPDATE;", (str(user_id),))
         user = cur.fetchone()
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
@@ -112,7 +124,7 @@ def purchase_product(request: PurchaseRequest):
 
         cur.execute(
             "UPDATE users SET wallet_balance = wallet_balance - %s WHERE user_id = %s;",
-            (total_amount, str(request.user_id)),
+            (total_amount, str(user_id)),
         )
         cur.execute(
             "UPDATE products SET stock = stock - %s WHERE product_id = %s;",
@@ -121,7 +133,7 @@ def purchase_product(request: PurchaseRequest):
         order_id = uuid4()
         cur.execute(
             "INSERT INTO orders (order_id, user_id, item_id, quantity, total_amount, status) VALUES (%s, %s, %s, %s, %s, %s);",
-            (str(order_id), str(request.user_id), request.product_id, request.quantity, total_amount, OrderStatus.CONFIRMED.value),
+            (str(order_id), str(user_id), request.product_id, request.quantity, total_amount, OrderStatus.CONFIRMED.value),
         )
     return PurchaseResponse(
         order_id=order_id, product_id=request.product_id, quantity=request.quantity,
@@ -132,20 +144,6 @@ def purchase_product(request: PurchaseRequest):
 @app.get("/api/v1/limited/resource")
 def rate_limited_endpoint():
     return {"message": "Success within quota"}
-
-
-@app.get("/api/v1/secure/data")
-def secure_endpoint(authorization: str | None = Header(default=None)):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or malformed Authorization header")
-    token = authorization.split(" ")[1].strip()
-    if not token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Empty token")
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        return {"data": "classified", "user": payload.get("sub")}
-    except jwt.PyJWTError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
 
 
 @app.get("/api/v1/chaos/delay")

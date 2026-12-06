@@ -10,6 +10,7 @@ class DataFactory:
         payload = {
             "username": fake.user_name()[:40],
             "email": fake.unique.email(),
+            "password": fake.password(length=16),
             "initial_deposit": Decimal(f"{fake.pyfloat(min_value=10.0, max_value=1000.0, right_digits=2):.2f}")
         }
         payload.update(overrides)

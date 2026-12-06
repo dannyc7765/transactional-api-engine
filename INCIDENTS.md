@@ -38,6 +38,7 @@ Each entry follows the same structure: **Trigger, Impact, Root Cause, Mitigation
 | [INC-024](#inc-024-ci-metadata-steps-failed-on-root-owned-test-results) | CI metadata steps failed on root-owned test results | Low | CI/CD | Resolved |
 | [INC-025](#inc-025-wallet-balances-were-floats-at-the-api-and-test-boundary) | Wallet balances were floats at the API and test boundary | Low | Correctness | Resolved |
 | [INC-026](#inc-026-two-money-paths-one-trusting-a-client-supplied-price) | Two money paths, one trusting a client-supplied price | **Critical** | System defect + test gap | Resolved |
+| [INC-027](#inc-027-purchase-charged-whichever-user-the-request-body-named) | Purchase charged whichever user the request body named | **Critical** | System defect | Resolved |
 
 ---
 
@@ -911,6 +912,30 @@ cp: cannot create directory 'allure-results/history': Permission denied
 **Verification.** The wallet concurrency test now buys a seeded $30 product with 100 in stock: 10 concurrent purchases on a $100 wallet give exactly 3 `201`s, 7 `400`s, a `$10.00` balance and stock of 97. New tests cover multi-unit oversell under concurrency, invalid quantities, unknown fields (with a positive control), quantity above stock, the removed endpoint, the response body, and the price and foreign-key constraints, which are exercised directly against the database. The tests were committed first and 17 failed against the old code. A further test, for the removed endpoint, passed on the old code because it used an unknown user and got a 404 for that reason; it was rewritten to use a funded user, and then it failed with a 201. 48 of 48 tests pass.
 
 **Lesson.** Two paths that move money are two attack surfaces. Hardening one does not harden the other.
+
+## INC-027: Purchase charged whichever user the request body named
+
+- **Date:** 2026-12-05
+- **Severity:** Critical
+- **Type:** System defect
+- **Status:** Resolved
+
+**Trigger.** Review of authentication on the purchase endpoint.
+
+**Impact.** `POST /api/v1/orders/purchase` took `user_id` from the request body and required no credentials. Anyone who knew or guessed a user id could spend that user's wallet. The only JWT check in the API guarded a demo endpoint, `/api/v1/secure/data`, that touched no data.
+
+**Root cause.** Authentication was built and tested in isolation on a demo route and never applied to the endpoint that moves money.
+
+**Fix.**
+
+- Users register with a password, stored as a salted scrypt hash. `POST /auth/token` exchanges username and password for an HS256 JWT whose `sub` is the user id. Tokens expire after 15 minutes.
+- The purchase endpoint requires `Authorization: Bearer <token>` and charges the token's `sub`. `user_id` is no longer a request field, and `extra="forbid"` turns an attempt to send one into a `422`.
+- Decoding pins the algorithm to HS256 and requires `exp` and `sub`, so `alg=none`, expired, wrongly signed and subject-less tokens get a `401`.
+- `/api/v1/secure/data` is removed.
+
+**Verification.** The tests were committed first. On the old code, 11 requests with no token or a forged token, each naming a victim in the body, returned `201` and charged the victim. A request authenticated as user A but naming user B also returned `201` and charged B. With the fix all of them are rejected and both wallets are unchanged. 58 of 58 tests pass.
+
+**Lesson.** A security control only counts where the risk is. Test it on the endpoint that moves money, not on a stand-in.
 
 ## Design notes
 
