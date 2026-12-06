@@ -8,6 +8,7 @@ import pytest
 from decimal import Decimal
 
 BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
+PURCHASE = "/api/v1/orders/purchase"
 
 
 def _order_count(db_client, user_id: str) -> int:
@@ -17,20 +18,23 @@ def _order_count(db_client, user_id: str) -> int:
 
 
 @allure.severity(allure.severity_level.BLOCKER)
-@allure.title("10 concurrent $30 orders on a $100 wallet: exactly 3 succeed, balance ends at $10")
+@allure.title("10 concurrent $30 purchases on a $100 wallet: exactly 3 succeed, balance ends at $10")
 @pytest.mark.asyncio
-async def test_concurrent_orders_never_overdraw_wallet(make_db_user, db_client):
+async def test_concurrent_purchases_never_overdraw_wallet(make_db_user, make_product, db_client):
     user_id = make_db_user("100.00")
-    body = {"user_id": user_id, "item_id": "item-x", "quantity": 1, "price": "30.00"}
+    # Plenty of stock, so the wallet is the only thing that can run out.
+    product_id = make_product(price="30.00", stock=100)
+    body = {"user_id": user_id, "product_id": product_id}
 
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0) as client:
-        responses = await asyncio.gather(*[client.post("/orders", json=body) for _ in range(10)])
+        responses = await asyncio.gather(*[client.post(PURCHASE, json=body) for _ in range(10)])
 
     codes = [r.status_code for r in responses]
     assert codes.count(201) == 3, codes
     assert codes.count(400) == 7, codes
     assert db_client.get_user_balance(uuid.UUID(user_id)) == Decimal("10.00")
     assert _order_count(db_client, user_id) == 3
+    assert db_client.get_product_stock(product_id) == 97
 
 
 @allure.severity(allure.severity_level.BLOCKER)
@@ -43,10 +47,7 @@ async def test_concurrent_purchases_by_different_users_charge_exactly_one(
 
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0) as client:
         responses = await asyncio.gather(
-            *[
-                client.post("/api/v1/orders/purchase", json={"user_id": u, "product_id": limited_item})
-                for u in users
-            ]
+            *[client.post(PURCHASE, json={"user_id": u, "product_id": limited_item}) for u in users]
         )
 
     codes = [r.status_code for r in responses]
@@ -58,17 +59,18 @@ async def test_concurrent_purchases_by_different_users_charge_exactly_one(
 
 
 @allure.severity(allure.severity_level.CRITICAL)
-@allure.title("4 concurrent $0.10 orders on a $0.30 wallet: exactly 3 succeed and the balance is exactly $0.00")
+@allure.title("4 concurrent $0.10 purchases on a $0.30 wallet: exactly 3 succeed and the balance is exactly $0.00")
 @pytest.mark.asyncio
-async def test_small_amounts_leave_wallet_at_exact_zero(make_db_user, db_client):
+async def test_small_amounts_leave_wallet_at_exact_zero(make_db_user, make_product, db_client):
     user_id = make_db_user("0.30")
-    body = {"user_id": user_id, "item_id": "item-x", "quantity": 1, "price": "0.10"}
+    product_id = make_product(price="0.10", stock=100)
+    body = {"user_id": user_id, "product_id": product_id}
 
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0) as client:
-        responses = await asyncio.gather(*[client.post("/orders", json=body) for _ in range(4)])
+        responses = await asyncio.gather(*[client.post(PURCHASE, json=body) for _ in range(4)])
 
     codes = [r.status_code for r in responses]
     assert codes.count(201) == 3, codes
     assert codes.count(400) == 1, codes
     assert db_client.get_user_balance(uuid.UUID(user_id)) == Decimal("0.00")
-    assert _order_count(db_client, user_id) == 3    
+    assert _order_count(db_client, user_id) == 3

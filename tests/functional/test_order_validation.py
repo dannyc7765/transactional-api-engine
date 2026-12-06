@@ -1,11 +1,13 @@
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
 
 from src.models.user import UserResponse
 
-PRODUCT_ID = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
-START_BALANCE = 100.00
+PURCHASE = "/api/v1/orders/purchase"
+START_BALANCE = Decimal("100.00")
+START_STOCK = 5
 
 
 @pytest.fixture
@@ -17,30 +19,83 @@ def funded_user(api_client, factory, user_tracker) -> UUID:
     return user_id
 
 
+@pytest.fixture
+def product(make_product) -> str:
+    return make_product(price="10.00", stock=START_STOCK)
+
+
+def _assert_unchanged(db_client, user_id: UUID, product_id: str) -> None:
+    assert db_client.get_user_balance(user_id) == START_BALANCE
+    assert db_client.get_product_stock(product_id) == START_STOCK
+    with db_client.get_cursor() as cur:
+        cur.execute("SELECT count(*) AS n FROM orders WHERE user_id = %s;", (str(user_id),))
+        assert cur.fetchone()["n"] == 0
+
+
 @pytest.mark.functional
 @pytest.mark.parametrize(
-    "price,quantity",
-    [(-1000.00, 1), (0, 1), (10.00, 0), (10.00, -1)],
-    ids=["negative_price", "zero_price", "zero_quantity", "negative_quantity"],
+    "quantity",
+    [0, -1, 1001, "two"],
+    ids=["zero_quantity", "negative_quantity", "over_max_quantity", "non_integer_quantity"],
 )
-def test_order_rejects_invalid_amounts_and_never_changes_balance(
-    api_client, db_client, funded_user, price, quantity
-):
+def test_purchase_rejects_invalid_quantity_and_changes_nothing(api_client, db_client, funded_user, product, quantity):
     res = api_client._client.post(
-        "/orders",
-        json={"user_id": str(funded_user), "item_id": "item-x", "quantity": quantity, "price": price},
+        PURCHASE, json={"user_id": str(funded_user), "product_id": product, "quantity": quantity}
     )
     assert res.status_code == 422
+    _assert_unchanged(db_client, funded_user, product)
+
+
+@pytest.mark.functional
+def test_purchase_accepts_valid_payload_positive_control(api_client, db_client, funded_user, product):
+    # Positive control for the 422 tests below: same payload, minus the unknown field.
+    res = api_client._client.post(PURCHASE, json={"user_id": str(funded_user), "product_id": product, "quantity": 1})
+    assert res.status_code == 201
+    assert Decimal(res.json()["total_amount"]) == Decimal("10.00")
+    assert db_client.get_user_balance(funded_user) == START_BALANCE - Decimal("10.00")
+
+
+@pytest.mark.functional
+@pytest.mark.parametrize(
+    "extra",
+    [{"price": "0.01"}, {"total_amount": "0.01"}, {"qty": 3}],
+    ids=["client_price", "client_total", "misspelled_quantity"],
+)
+def test_purchase_rejects_unknown_fields_and_changes_nothing(api_client, db_client, funded_user, product, extra):
+    # Unknown fields used to be silently dropped: a client-supplied price was ignored without telling the caller,
+    # and a misspelled quantity bought 1 unit instead of failing.
+    res = api_client._client.post(
+        PURCHASE, json={"user_id": str(funded_user), "product_id": product, "quantity": 1, **extra}
+    )
+    assert res.status_code == 422
+    assert any(err["type"] == "extra_forbidden" for err in res.json()["detail"])
+    _assert_unchanged(db_client, funded_user, product)
+
+
+@pytest.mark.functional
+def test_purchase_more_than_stock_returns_409_and_changes_nothing(api_client, db_client, funded_user, product):
+    res = api_client._client.post(
+        PURCHASE, json={"user_id": str(funded_user), "product_id": product, "quantity": START_STOCK + 1}
+    )
+    assert res.status_code == 409
+    _assert_unchanged(db_client, funded_user, product)
+
+
+@pytest.mark.functional
+def test_purchase_of_unknown_product_returns_404(api_client, db_client, funded_user):
+    res = api_client._client.post(PURCHASE, json={"user_id": str(funded_user), "product_id": f"missing-{uuid4()}"})
+    assert res.status_code == 404
     assert db_client.get_user_balance(funded_user) == START_BALANCE
 
 
 @pytest.mark.functional
-def test_order_for_unknown_user_returns_404(api_client):
+def test_client_priced_orders_endpoint_is_gone(api_client, db_client, funded_user, product):
+    # A real, funded user: if the old endpoint existed it would answer 201 and charge $0.01, so 404 can only mean it is gone.
     res = api_client._client.post(
-        "/orders",
-        json={"user_id": str(uuid4()), "item_id": "item-x", "quantity": 1, "price": 5.00},
+        "/orders", json={"user_id": str(funded_user), "item_id": product, "quantity": 1, "price": "0.01"}
     )
     assert res.status_code == 404
+    _assert_unchanged(db_client, funded_user, product)
 
 
 @pytest.mark.functional
@@ -55,18 +110,13 @@ def test_duplicate_username_returns_409(api_client, factory, funded_user, db_cli
 
 
 @pytest.mark.functional
-def test_purchase_by_unknown_user_returns_404_and_keeps_stock(api_client, db_client):
-    db_client.reset_product_stock(PRODUCT_ID, stock=1)
-    res = api_client._client.post(
-        "/api/v1/orders/purchase", json={"user_id": str(uuid4()), "product_id": PRODUCT_ID}
-    )
+def test_purchase_by_unknown_user_returns_404_and_keeps_stock(api_client, db_client, product):
+    res = api_client._client.post(PURCHASE, json={"user_id": str(uuid4()), "product_id": product})
     assert res.status_code == 404
-    assert db_client.get_product_stock(PRODUCT_ID) == 1
+    assert db_client.get_product_stock(product) == START_STOCK
 
 
 @pytest.mark.functional
-def test_purchase_with_non_uuid_user_id_returns_422(api_client):
-    res = api_client._client.post(
-        "/api/v1/orders/purchase", json={"user_id": "not-a-uuid", "product_id": PRODUCT_ID}
-    )
+def test_purchase_with_non_uuid_user_id_returns_422(api_client, product):
+    res = api_client._client.post(PURCHASE, json={"user_id": "not-a-uuid", "product_id": product})
     assert res.status_code == 422
