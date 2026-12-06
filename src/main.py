@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 
-from src.models.order import OrderCreateRequest, OrderResponse, OrderStatus
+from src.models.order import OrderStatus, PurchaseResponse
 from src.models.product import PurchaseRequest
 from src.models.user import UserCreateRequest, UserResponse
 
@@ -90,34 +90,7 @@ def create_user(payload: UserCreateRequest):
     return UserResponse(user_id=user_id, username=payload.username, email=payload.email, wallet_balance=deposit)
 
 
-@app.post("/orders", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
-def create_order(payload: OrderCreateRequest):
-    order_id = uuid4()
-    total_amount = (payload.price * payload.quantity).quantize(Decimal("0.01"))
-    with db_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("SELECT wallet_balance FROM users WHERE user_id = %s FOR UPDATE;", (str(payload.user_id),))
-        user = cur.fetchone()
-        if not user:
-            raise HTTPException(status_code=404, detail="User not found")
-        if user["wallet_balance"] < total_amount:
-            raise HTTPException(status_code=400, detail="Insufficient funds")
-
-        cur.execute(
-            "UPDATE users SET wallet_balance = wallet_balance - %s WHERE user_id = %s;",
-            (total_amount, str(payload.user_id)),
-        )
-        cur.execute(
-            "INSERT INTO orders (order_id, user_id, item_id, quantity, total_amount, status) VALUES (%s, %s, %s, %s, %s, %s);",
-            (str(order_id), str(payload.user_id), payload.item_id, payload.quantity, total_amount, OrderStatus.CONFIRMED.value),
-        )
-
-    return OrderResponse(
-        order_id=order_id, user_id=payload.user_id, item_id=payload.item_id,
-        quantity=payload.quantity, total_amount=total_amount, status=OrderStatus.CONFIRMED,
-    )
-
-
-@app.post("/api/v1/orders/purchase", status_code=status.HTTP_201_CREATED)
+@app.post("/api/v1/orders/purchase", response_model=PurchaseResponse, status_code=status.HTTP_201_CREATED)
 def purchase_product(request: PurchaseRequest):
     with db_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         # Lock order is always user -> product. Consistent ordering is what prevents deadlocks.
@@ -130,22 +103,30 @@ def purchase_product(request: PurchaseRequest):
         product = cur.fetchone()
         if not product:
             raise HTTPException(status_code=404, detail="Product not found")
-        if product["stock"] <= 0:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Item out of stock")
-        if user["wallet_balance"] < product["price"]:
+        if product["stock"] < request.quantity:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Insufficient stock")
+        # Price comes only from the locked product row; the client never supplies it.
+        total_amount = (product["price"] * request.quantity).quantize(Decimal("0.01"))
+        if user["wallet_balance"] < total_amount:
             raise HTTPException(status_code=400, detail="Insufficient funds")
 
         cur.execute(
             "UPDATE users SET wallet_balance = wallet_balance - %s WHERE user_id = %s;",
-            (product["price"], str(request.user_id)),
+            (total_amount, str(request.user_id)),
         )
-        cur.execute("UPDATE products SET stock = stock - 1 WHERE product_id = %s;", (request.product_id,))
+        cur.execute(
+            "UPDATE products SET stock = stock - %s WHERE product_id = %s;",
+            (request.quantity, request.product_id),
+        )
         order_id = uuid4()
         cur.execute(
-            "INSERT INTO orders (order_id, user_id, item_id, quantity, total_amount, status) VALUES (%s, %s, %s, 1, %s, 'CONFIRMED');",
-            (str(order_id), str(request.user_id), request.product_id, product["price"]),
+            "INSERT INTO orders (order_id, user_id, item_id, quantity, total_amount, status) VALUES (%s, %s, %s, %s, %s, %s);",
+            (str(order_id), str(request.user_id), request.product_id, request.quantity, total_amount, OrderStatus.CONFIRMED.value),
         )
-    return {"order_id": str(order_id), "status": "CONFIRMED"}
+    return PurchaseResponse(
+        order_id=order_id, product_id=request.product_id, quantity=request.quantity,
+        total_amount=total_amount, status=OrderStatus.CONFIRMED,
+    )
 
 
 @app.get("/api/v1/limited/resource")

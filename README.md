@@ -38,13 +38,14 @@ The [live Allure report](https://dannyc7765.github.io/transactional-api-engine/)
 
 The suite is organized into three tagged suites (`pytest -m chaos|functional|contract`):
 
-* **Chaos (17):** PostgreSQL row-level locking under concurrent load, covering stock (no overselling), wallets (no overdraw) and charging (exactly one buyer is charged). Also JWT boundary faults (expiry, bad signature, `alg=none`), rate limiting, malformed payloads and client timeouts.
-* **Functional (13):** Transaction lifecycles verified against both the API response and the database, input validation (negative/zero amounts), and error-code mapping (404/409/422).
-* **Contract (6):** Strict schema validation (unknown fields rejected, types and enums enforced) and typed-client error handling. Live API responses are validated against the same models inside the functional suite.
+* **Chaos (18):** PostgreSQL row-level locking under concurrent load, covering stock (no overselling, including multi-unit orders), wallets (no overdraw) and charging (exactly one buyer is charged). Also JWT boundary faults (expiry, bad signature, `alg=none`), rate limiting, malformed payloads and client timeouts.
+* **Functional (23):** Transaction lifecycles verified against both the API response and the database, input validation (invalid quantities, unknown fields such as a client-supplied price), error-code mapping (404/409/422), and database constraints (positive price, order -> product foreign key). Every test creates its own users and products and deletes them afterwards.
+* **Contract (7):** Strict schema validation (unknown fields rejected, types and enums enforced) and typed-client error handling. Live API responses are validated against the same models inside the functional suite.
 
 ## Design Decisions & Known Limitations
 
 * Money is `Decimal` end to end: validated at the model boundary, stored as `NUMERIC(12,2)`, and read back exactly by the test helpers.
+* There is one money path, `POST /api/v1/orders/purchase`. The price is always read from the locked `products` row, never taken from the client, and unknown request fields are rejected with `422`.
 * Lock order is always user -> product to avoid deadlocks.
 * The rate limiter is in-process (single worker only); a shared store such as Redis is needed for horizontal scale.
 * No idempotency keys: a retried order creates a second order.
