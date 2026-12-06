@@ -4,7 +4,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 import psycopg2
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 
@@ -82,13 +82,37 @@ def issue_token(payload: TokenRequest):
 
 
 @app.post("/api/v1/orders/purchase", response_model=PurchaseResponse, status_code=status.HTTP_201_CREATED)
-def purchase_product(request: PurchaseRequest, user_id: UUID = Depends(limit_purchases)):
+def purchase_product(
+    request: PurchaseRequest,
+    user_id: UUID = Depends(limit_purchases),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", min_length=1, max_length=255),
+):
     with db_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         # Lock order is always user -> product. Consistent ordering is what prevents deadlocks.
         cur.execute("SELECT wallet_balance FROM users WHERE user_id = %s FOR UPDATE;", (str(user_id),))
         user = cur.fetchone()
         if not user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+        # Requests from one user are serialized by the user row lock above, so a retry always sees
+        # the committed original. UNIQUE (user_id, idempotency_key) is the backstop.
+        if idempotency_key is not None:
+            cur.execute(
+                "SELECT order_id, item_id, quantity, total_amount, status FROM orders "
+                "WHERE user_id = %s AND idempotency_key = %s;",
+                (str(user_id), idempotency_key),
+            )
+            original = cur.fetchone()
+            if original:
+                if (original["item_id"], original["quantity"]) != (request.product_id, request.quantity):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail="Idempotency-Key was already used with a different request",
+                    )
+                return PurchaseResponse(
+                    order_id=original["order_id"], product_id=original["item_id"], quantity=original["quantity"],
+                    total_amount=original["total_amount"], status=OrderStatus(original["status"]),
+                )
 
         cur.execute("SELECT stock, price FROM products WHERE product_id = %s FOR UPDATE;", (request.product_id,))
         product = cur.fetchone()
@@ -111,8 +135,10 @@ def purchase_product(request: PurchaseRequest, user_id: UUID = Depends(limit_pur
         )
         order_id = uuid4()
         cur.execute(
-            "INSERT INTO orders (order_id, user_id, item_id, quantity, total_amount, status) VALUES (%s, %s, %s, %s, %s, %s);",
-            (str(order_id), str(user_id), request.product_id, request.quantity, total_amount, OrderStatus.CONFIRMED.value),
+            "INSERT INTO orders (order_id, user_id, item_id, quantity, total_amount, status, idempotency_key) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s);",
+            (str(order_id), str(user_id), request.product_id, request.quantity, total_amount,
+             OrderStatus.CONFIRMED.value, idempotency_key),
         )
     return PurchaseResponse(
         order_id=order_id, product_id=request.product_id, quantity=request.quantity,

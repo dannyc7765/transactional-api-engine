@@ -19,5 +19,7 @@ CREATE TABLE IF NOT EXISTS orders (
     item_id VARCHAR(100) NOT NULL REFERENCES products(product_id),
     quantity INT NOT NULL CHECK (quantity > 0),
     total_amount NUMERIC(12, 2) NOT NULL,
-    status VARCHAR(50) NOT NULL
+    status VARCHAR(50) NOT NULL,
+    idempotency_key VARCHAR(255),
+    UNIQUE (user_id, idempotency_key)
 );
