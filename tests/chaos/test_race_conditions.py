@@ -16,9 +16,11 @@ def chaos_user(make_db_user) -> str:
 
 
 @pytest.mark.asyncio
-async def test_concurrent_purchases_prevent_overselling(chaos_user: str, limited_item: str, db_client: DatabaseClient):
-    async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0) as client:
-        payload = {"user_id": chaos_user, "product_id": limited_item}
+async def test_concurrent_purchases_prevent_overselling(
+    chaos_user: str, limited_item: str, db_client: DatabaseClient, auth_headers
+):
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0, headers=auth_headers(chaos_user)) as client:
+        payload = {"product_id": limited_item}
         responses = await asyncio.gather(*[client.post(PURCHASE, json=payload) for _ in range(10)])
 
     status_codes = [r.status_code for r in responses]
@@ -30,12 +32,12 @@ async def test_concurrent_purchases_prevent_overselling(chaos_user: str, limited
 
 @pytest.mark.asyncio
 async def test_concurrent_multi_unit_purchases_never_oversell(
-    chaos_user: str, make_product, db_client: DatabaseClient
+    chaos_user: str, make_product, db_client: DatabaseClient, auth_headers
 ):
     # 5 units, 4 concurrent requests for 2 each: only 2 can be filled, and stock must end at exactly 1.
     product_id = make_product(price="1.00", stock=5)
-    async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0) as client:
-        payload = {"user_id": chaos_user, "product_id": product_id, "quantity": 2}
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0, headers=auth_headers(chaos_user)) as client:
+        payload = {"product_id": product_id, "quantity": 2}
         responses = await asyncio.gather(*[client.post(PURCHASE, json=payload) for _ in range(4)])
 
     status_codes = [r.status_code for r in responses]
@@ -44,10 +46,10 @@ async def test_concurrent_multi_unit_purchases_never_oversell(
     assert db_client.get_product_stock(product_id) == 1
 
 
-def test_serialized_purchases_baseline(chaos_user: str, limited_item: str, db_client: DatabaseClient):
-    with httpx.Client(base_url=BASE_URL, timeout=5.0) as client:
+def test_serialized_purchases_baseline(chaos_user: str, limited_item: str, db_client: DatabaseClient, auth_headers):
+    with httpx.Client(base_url=BASE_URL, timeout=5.0, headers=auth_headers(chaos_user)) as client:
         responses = [
-            client.post(PURCHASE, json={"user_id": chaos_user, "product_id": limited_item})
+            client.post(PURCHASE, json={"product_id": limited_item})
             for _ in range(2)
         ]
 

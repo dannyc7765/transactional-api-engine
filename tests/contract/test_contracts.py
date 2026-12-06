@@ -63,9 +63,15 @@ class TestContractIntegrity:
         assert "status" in failed_fields
 
     def test_purchase_request_rejects_unknown_field(self):
-        valid = {"user_id": str(uuid.uuid4()), "product_id": "p-1", "quantity": 2}
+        valid = {"product_id": "p-1", "quantity": 2}
         assert PurchaseRequest.model_validate(valid).quantity == 2  # positive control
 
         with pytest.raises(ValidationError) as exc:
             PurchaseRequest.model_validate({**valid, "price": "0.01"})
+        assert [e["type"] for e in exc.value.errors()] == ["extra_forbidden"]
+
+    def test_purchase_request_rejects_client_supplied_user_id(self):
+        # The buyer comes from the bearer token; a user_id in the body must not be accepted.
+        with pytest.raises(ValidationError) as exc:
+            PurchaseRequest.model_validate({"product_id": "p-1", "user_id": str(uuid.uuid4())})
         assert [e["type"] for e in exc.value.errors()] == ["extra_forbidden"]

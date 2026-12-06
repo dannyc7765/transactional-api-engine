@@ -67,20 +67,22 @@ def make_token():
 
     return _make
 
+TEST_PASSWORD = "correct-horse-battery"
+
+
 @pytest.fixture
-def make_db_user(db_client: DatabaseClient):
+def make_db_user(api_client: ApiClient, db_client: DatabaseClient):
+    """Register a user through POST /users with a known password and starting balance. Deleted on teardown."""
     created: list[str] = []
 
-    def _make(balance: str = "100.00") -> str:
-        user_id = str(uuid.uuid4())
-        name = f"w_{user_id[:8]}"
-        with db_client.get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO users (user_id, username, email, wallet_balance) VALUES (%s, %s, %s, %s);",
-                    (user_id, name, f"{name}@engine.com", balance),
-                )
-            conn.commit()
+    def _make(balance: str = "100.00", password: str = TEST_PASSWORD) -> str:
+        name = f"w_{uuid.uuid4().hex[:12]}"
+        res = api_client._client.post(
+            "/users",
+            json={"username": name, "email": f"{name}@engine.com", "initial_deposit": balance, "password": password},
+        )
+        assert res.status_code == 201, res.text
+        user_id = res.json()["user_id"]
         created.append(user_id)
         return user_id
 
@@ -92,6 +94,16 @@ def make_db_user(db_client: DatabaseClient):
                 cur.execute("DELETE FROM orders WHERE user_id = %s;", (user_id,))
                 cur.execute("DELETE FROM users WHERE user_id = %s;", (user_id,))
         conn.commit()
+
+
+@pytest.fixture
+def auth_headers(make_token):
+    """Bearer headers for a user, signed with the API's secret."""
+
+    def _headers(user_id: str) -> dict:
+        return {"Authorization": f"Bearer {make_token(sub=str(user_id))}"}
+
+    return _headers
 
 
 @pytest.fixture
