@@ -31,7 +31,7 @@ async def test_concurrent_purchases_never_overdraw_wallet(make_db_user, make_pro
 
     codes = [r.status_code for r in responses]
     assert codes.count(201) == 3, codes
-    assert codes.count(400) == 7, codes
+    assert codes.count(402) == 7, codes
     assert db_client.get_user_balance(uuid.UUID(user_id)) == Decimal("10.00")
     assert _order_count(db_client, user_id) == 3
     assert db_client.get_product_stock(product_id) == 97
@@ -71,6 +71,6 @@ async def test_small_amounts_leave_wallet_at_exact_zero(make_db_user, make_produ
 
     codes = [r.status_code for r in responses]
     assert codes.count(201) == 3, codes
-    assert codes.count(400) == 1, codes
+    assert codes.count(402) == 1, codes
     assert db_client.get_user_balance(uuid.UUID(user_id)) == Decimal("0.00")
     assert _order_count(db_client, user_id) == 3

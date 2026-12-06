@@ -903,7 +903,7 @@ cp: cannot create directory 'allure-results/history': Permission denied
 **Fix.**
 
 - `POST /orders` and `OrderCreateRequest` are removed. There were no external callers, so the breaking change was free.
-- The purchase endpoint takes `quantity` (1 to 1000, default 1), checks `stock >= quantity` (`409`) and `balance >= price * quantity` (`400`) under the existing user -> product row locks, and records the real quantity and total.
+- The purchase endpoint takes `quantity` (1 to 1000, default 1), checks `stock >= quantity` (`409`) and `balance >= price * quantity` (`400`, now `402`) under the existing user -> product row locks, and records the real quantity and total.
 - `PurchaseRequest` uses `extra="forbid"`, so an unknown field is a `422`.
 - The schema enforces `CHECK (price > 0)` on `products` and a foreign key from `orders.item_id` to `products.product_id`, so the database itself rejects a free or negative-price product and an order for a product that does not exist.
 - The purchase endpoint returns `order_id`, `product_id`, `quantity`, `total_amount` and `status` through a `PurchaseResponse` model.

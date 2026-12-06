@@ -88,18 +88,18 @@ def purchase_product(request: PurchaseRequest, user_id: UUID = Depends(limit_pur
         cur.execute("SELECT wallet_balance FROM users WHERE user_id = %s FOR UPDATE;", (str(user_id),))
         user = cur.fetchone()
         if not user:
-            raise HTTPException(status_code=404, detail="User not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
         cur.execute("SELECT stock, price FROM products WHERE product_id = %s FOR UPDATE;", (request.product_id,))
         product = cur.fetchone()
         if not product:
-            raise HTTPException(status_code=404, detail="Product not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
         if product["stock"] < request.quantity:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Insufficient stock")
         # Price comes only from the locked product row; the client never supplies it.
         total_amount = (product["price"] * request.quantity).quantize(Decimal("0.01"))
         if user["wallet_balance"] < total_amount:
-            raise HTTPException(status_code=400, detail="Insufficient funds")
+            raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail="Insufficient funds")
 
         cur.execute(
             "UPDATE users SET wallet_balance = wallet_balance - %s WHERE user_id = %s;",

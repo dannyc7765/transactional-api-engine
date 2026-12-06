@@ -42,6 +42,22 @@ The suite is organized into three tagged suites (`pytest -m chaos|functional|con
 * **Functional (23):** Transaction lifecycles verified against both the API response and the database, input validation (invalid quantities, unknown fields such as a client-supplied price), error-code mapping (404/409/422), and database constraints (positive price, order -> product foreign key). Every test creates its own users and products and deletes them afterwards.
 * **Contract (7):** Strict schema validation (unknown fields rejected, types and enums enforced) and typed-client error handling. Live API responses are validated against the same models inside the functional suite.
 
+## Status codes
+
+`POST /api/v1/orders/purchase` checks in this order, and the first failure decides the response:
+
+| Code | Meaning |
+|------|---------|
+| `401` | Missing, malformed, expired or forged bearer token |
+| `429` | Purchase rate limit exceeded for this user (`Retry-After` header set) |
+| `422` | Invalid body: unknown field, missing `product_id`, quantity outside 1 to 1000 |
+| `404` | The token's user, or the product, does not exist |
+| `409` | Not enough stock for the requested quantity |
+| `402` | Not enough money in the wallet for price x quantity |
+| `201` | Order placed; wallet charged and stock reduced |
+
+Insufficient funds is always `402`, never `400` or `422`: `422` is reserved for requests that fail validation, and `402` is a business rule the client can act on. Nothing is charged for any response other than `201`.
+
 ## Design Decisions & Known Limitations
 
 * Money is `Decimal` end to end: validated at the model boundary, stored as `NUMERIC(12,2)`, and read back exactly by the test helpers.

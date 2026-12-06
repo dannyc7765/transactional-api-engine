@@ -29,7 +29,7 @@ def test_purchase_with_insufficient_funds_changes_nothing(
 
     res = api_client._client.post(PURCHASE, json={"product_id": limited_item}, headers=auth_headers(user_id))
 
-    assert res.status_code == 400
+    assert res.status_code == 402
     assert db_client.get_user_balance(uuid.UUID(user_id)) == Decimal("5.00")
     assert db_client.get_product_stock(limited_item) == 1
     with db_client.get_cursor() as cur:
