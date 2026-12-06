@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import psycopg2
 from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi.responses import JSONResponse
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 
@@ -39,16 +40,32 @@ app = FastAPI(title="Transactional API Engine", lifespan=lifespan)
 
 @contextmanager
 def db_conn():
-    """Borrow a pooled connection; commit on success, roll back on any error, always return it."""
+    """Borrow a pooled connection; commit on success, roll back on any error, always return it.
+
+    If the server dropped the connection, Postgres has already rolled the transaction back; the dead
+    connection is closed instead of being returned to the pool.
+    """
     conn = _pool.getconn()
     try:
         yield conn
         conn.commit()
     except Exception:
-        conn.rollback()
+        if not conn.closed:
+            conn.rollback()
         raise
     finally:
-        _pool.putconn(conn)
+        _pool.putconn(conn, close=bool(conn.closed))
+
+
+@app.exception_handler(psycopg2.OperationalError)
+@app.exception_handler(psycopg2.InterfaceError)
+async def database_unavailable(request, exc):
+    # The transaction did not commit, so nothing was charged; the client can retry (with the same Idempotency-Key).
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "Database unavailable, nothing was charged; retry"},
+        headers={"Retry-After": "1"},
+    )
 
 
 @app.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
@@ -89,7 +106,7 @@ def purchase_product(
 ):
     with db_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         # Lock order is always user -> product. Consistent ordering is what prevents deadlocks.
-        cur.execute("SELECT wallet_balance FROM users WHERE user_id = %s FOR UPDATE;", (str(user_id),))
+        cur.execute("SELECT wallet_balance FROM users WHERE user_id = %s FOR NO KEY UPDATE;", (str(user_id),))
         user = cur.fetchone()
         if not user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -114,7 +131,7 @@ def purchase_product(
                     total_amount=original["total_amount"], status=OrderStatus(original["status"]),
                 )
 
-        cur.execute("SELECT stock, price FROM products WHERE product_id = %s FOR UPDATE;", (request.product_id,))
+        cur.execute("SELECT stock, price FROM products WHERE product_id = %s FOR NO KEY UPDATE;", (request.product_id,))
         product = cur.fetchone()
         if not product:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")

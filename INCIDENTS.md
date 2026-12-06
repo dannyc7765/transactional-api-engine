@@ -39,6 +39,7 @@ Each entry follows the same structure: **Trigger, Impact, Root Cause, Mitigation
 | [INC-025](#inc-025-wallet-balances-were-floats-at-the-api-and-test-boundary) | Wallet balances were floats at the API and test boundary | Low | Correctness | Resolved |
 | [INC-026](#inc-026-two-money-paths-one-trusting-a-client-supplied-price) | Two money paths, one trusting a client-supplied price | **Critical** | System defect + test gap | Resolved |
 | [INC-027](#inc-027-purchase-charged-whichever-user-the-request-body-named) | Purchase charged whichever user the request body named | **Critical** | System defect | Resolved |
+| [INC-028](#inc-028-a-dropped-database-connection-returned-500-mid-purchase) | A dropped database connection returned 500 mid-purchase | Medium | System defect + test gap | Resolved |
 
 ---
 
@@ -937,11 +938,36 @@ cp: cannot create directory 'allure-results/history': Permission denied
 
 **Lesson.** A security control only counts where the risk is. Test it on the endpoint that moves money, not on a stand-in.
 
+## INC-028: A dropped database connection returned 500 mid-purchase
+
+- **Date:** 2026-12-05
+- **Severity:** Medium
+- **Type:** System defect + test gap
+- **Status:** Resolved
+
+**Trigger.** A new fault test terminates the API's database backend with `pg_terminate_backend` after the purchase has debited the wallet and decremented stock, but before it commits.
+
+**Impact.** Postgres rolled the transaction back, so no money or stock was lost. The client got a `500 Internal Server Error` with a traceback in the logs. A 500 does not say whether the charge happened, so a client cannot know that a retry is safe. The cleanup code also called `rollback()` on the dead connection, which raised a second error.
+
+While building the test, a second problem showed up: the purchase locked rows with `FOR UPDATE`. That lock also conflicts with the `FOR KEY SHARE` lock that any foreign-key insert into `orders` takes on the referenced user and product, so an unrelated order insert for the same user blocked a purchase.
+
+**Root cause.** Database errors had no handler, and the connection helper assumed the connection was still alive when rolling back. `FOR UPDATE` is stronger than the update needs, because purchases never change key columns.
+
+**Fix.**
+
+- `psycopg2.OperationalError` and `InterfaceError` map to `503` with `Retry-After: 1` and a message saying nothing was charged.
+- The connection helper skips `rollback()` on a dead connection and closes it instead of returning it to the pool.
+- Row locks are `FOR NO KEY UPDATE`. It conflicts with itself, so purchases are serialized exactly as before, but it does not block foreign-key inserts.
+
+**Verification.** `tests/concurrency/test_db_faults.py` holds an uncommitted order with the same idempotency key, so the API blocks on its insert after the debit, then kills the API's backend. It asserts a `503`, an unchanged wallet, unchanged stock and no order, and that the retry with the same key returns `201` and charges once. Against the old code the test first failed because the API never reached the insert (the `FOR UPDATE` lock wait). With the lock changed it failed with `500 == 503`. It passed 8 runs in a row after the fix. 77 of 77 tests pass.
+
+**Lesson.** The database already makes a failed transaction safe. The API also has to tell the client that it was safe.
+
 ## Design notes
 
 The reasoning behind the fixes, in the form it usually comes up in review.
 
-- **Pessimistic vs optimistic locking.** `SELECT ... FOR UPDATE` serializes writers on the contested row. For a scarce item with many simultaneous buyers ([INC-014](#inc-014-concurrent-purchases-oversold-inventory)), optimistic version checks would mostly fail and retry, so the lock is cheaper and gives losing requests a deterministic `409`.
+- **Pessimistic vs optimistic locking.** `SELECT ... FOR NO KEY UPDATE` serializes writers on the contested row (it was `FOR UPDATE` until [INC-028](#inc-028-a-dropped-database-connection-returned-500-mid-purchase)). For a scarce item with many simultaneous buyers ([INC-014](#inc-014-concurrent-purchases-oversold-inventory)), optimistic version checks would mostly fail and retry, so the lock is cheaper and gives losing requests a deterministic `409`.
 - **Isolation level.** Under the default `READ COMMITTED`, two transactions can read the same row state unless one takes a lock, which is exactly the INC-014 race. A targeted row lock fixes it without moving the whole system to `SERIALIZABLE`.
 - **Lock ordering.** The purchase endpoint always takes the user row lock before the product row lock ([INC-022](#inc-022-purchase-endpoint-never-charged-the-wallet)). Requests from the same user serialize on the user row, requests from different users contend only on the product row, and no code path takes the locks in the opposite order, so there is no lock cycle.
 - **Contract strictness.** Unknown fields fail validation on the order and purchase models ([INC-003](#inc-003-contract-tests-failing-on-pydantic-v2-defaults-and-brittle-assertions), [INC-026](#inc-026-two-money-paths-one-trusting-a-client-supplied-price)) so schema drift is caught at the boundary. Extending that to the remaining models is an open item.

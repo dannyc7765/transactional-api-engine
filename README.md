@@ -55,6 +55,7 @@ The suite is organized into three tagged suites (`pytest -m concurrency|function
 | `409` | Not enough stock for the requested quantity |
 | `402` | Not enough money in the wallet for price x quantity |
 | `201` | Order placed; wallet charged and stock reduced |
+| `503` | Database connection lost mid-request; the transaction rolled back and nothing was charged (`Retry-After` set) |
 
 Insufficient funds is always `402`, never `400` or `422`: `422` is reserved for requests that fail validation, and `402` is a business rule the client can act on. Nothing is charged for any response other than `201`.
 
