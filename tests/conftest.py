@@ -140,9 +140,9 @@ def limited_item(make_product) -> str:
 
 
 def pytest_collection_modifyitems(items):
-    """Tag every test by its directory so `pytest -m chaos` works and Allure groups by suite."""
+    """Tag every test by its directory so `pytest -m concurrency` works and Allure groups by suite."""
     for item in items:
-        for suite in ("chaos", "contract", "functional"):
+        for suite in ("concurrency", "contract", "functional"):
             if item.nodeid.startswith(f"tests/{suite}/"):
                 if item.get_closest_marker(suite) is None:
                     item.add_marker(getattr(pytest.mark, suite))

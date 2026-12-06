@@ -32,13 +32,13 @@ Every defect found and fixed during hardening is documented in [INCIDENTS.md](IN
 
 The [live Allure report](https://dannyc7765.github.io/transactional-api-engine/) is published from `main` on every merge. The overview shows the full run, and the suites view shows what each test protects.
 
-![Allure report: all passing tests across chaos, functional and contract suites](docs/allure-overview.png)
+![Allure report: all passing tests across concurrency, functional and contract suites](docs/allure-overview.png)
 
 ![Allure suites view showing the concurrency tests that guard against overselling and wallet overdraw](docs/allure-suites.png)
 
-The suite is organized into three tagged suites (`pytest -m chaos|functional|contract`):
+The suite is organized into three tagged suites (`pytest -m concurrency|functional|contract`):
 
-* **Chaos (18):** PostgreSQL row-level locking under concurrent load, covering stock (no overselling, including multi-unit orders), wallets (no overdraw) and charging (exactly one buyer is charged). Also JWT boundary faults (expiry, bad signature, `alg=none`), rate limiting, malformed payloads and client timeouts.
+* **Concurrency:** PostgreSQL row-level locking under concurrent load, covering stock (no overselling, including multi-unit orders), wallets (no overdraw) and charging (exactly one buyer is charged). Also JWT boundary faults (expiry, bad signature, `alg=none`), rate limiting, malformed payloads and client timeouts.
 * **Functional (23):** Transaction lifecycles verified against both the API response and the database, input validation (invalid quantities, unknown fields such as a client-supplied price), error-code mapping (404/409/422), and database constraints (positive price, order -> product foreign key). Every test creates its own users and products and deletes them afterwards.
 * **Contract (7):** Strict schema validation (unknown fields rejected, types and enums enforced) and typed-client error handling. Live API responses are validated against the same models inside the functional suite.
 
@@ -69,7 +69,7 @@ Insufficient funds is always `402`, never `400` or `422`: `422` is reserved for 
 
 ## Local Pipeline Execution
 
-Spin up isolated dependencies, await health checks, run functional/contract/chaos test suites, and tear down:
+Spin up isolated dependencies, await health checks, run the functional, contract and concurrency suites, and tear down:
 
 ```bash
 docker compose up --build --abort-on-container-exit --exit-code-from test-runner
