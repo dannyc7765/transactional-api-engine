@@ -90,3 +90,7 @@ More open items are listed at the end of [INCIDENTS.md](INCIDENTS.md#open-items)
 ## How this was built
 
 Built with Claude Code. I directed the requirements and reviewed the changes. See [AI-LOG.md](AI-LOG.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
