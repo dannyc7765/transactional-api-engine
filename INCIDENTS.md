@@ -26,6 +26,8 @@ Each entry follows the same structure: **Trigger, Impact, Root Cause, Mitigation
 | [INC-010](#inc-010-two-money-paths-one-trusting-a-client-supplied-price) | Two money paths, one trusting a client-supplied price | **Critical** | System defect + test gap | Resolved |
 | [INC-011](#inc-011-purchase-charged-whichever-user-the-request-body-named) | Purchase charged whichever user the request body named | **Critical** | System defect | Resolved |
 | [INC-012](#inc-012-a-dropped-database-connection-returned-500-mid-purchase) | A dropped database connection returned 500 mid-purchase | Medium | System defect + test gap | Resolved |
+| [INC-013](#inc-013-over-long-username-or-email-returned-500) | Over-long username or email returned 500 | Medium | System defect + test gap | Resolved |
+| [INC-014](#inc-014-nul-character-returned-500-on-every-endpoint) | NUL character returned 500 on every endpoint | Medium | System defect + test gap | Resolved |
 
 ---
 
@@ -414,6 +416,44 @@ While building the test, a second problem showed up: the purchase locked rows wi
 **Verification.** `tests/concurrency/test_db_faults.py` holds an uncommitted order with the same idempotency key, so the API blocks on its insert after the debit, then kills the API's backend. It asserts a `503`, an unchanged wallet, unchanged stock and no order, and that the retry with the same key returns `201` and charges once. Against the old code the test first failed because the API never reached the insert (the `FOR UPDATE` lock wait). With the lock changed it failed with `500 == 503`. It passed 8 runs in a row after the fix. 77 of 77 tests pass.
 
 **Lesson.** The database already makes a failed transaction safe. The API also has to tell the client that it was safe.
+
+## INC-013: Over-long username or email returned 500
+
+- **Date:** 2026-12-23
+- **Severity:** Medium
+- **Type:** System defect + test gap
+- **Status:** Resolved
+
+**Trigger.** Found by the separate Java test suite, [java-test-automation](https://github.com/dannyc7765/java-test-automation), as its BUG_1. This repository's own tests did not catch it. The Java suite registers with a 101-character username and a 256-character email.
+
+**Impact.** `POST /users` returned `500 Internal Server Error` with a traceback in the logs. No account was created. The client was told the server had failed when its input was wrong.
+
+**Root cause.** The columns are `VARCHAR(100)` and `VARCHAR(255)`, but `UserCreateRequest` set no maximum length, so PostgreSQL refused the row and nothing handled that error. The purchase request already limited `product_id` to its column length. Registration was missed.
+
+**Fix.** `username` has `max_length=100` and `email` has `max_length=255`, matching `init.sql`.
+
+**Verification.** `tests/functional/test_unstorable_text.py` sends one character over each limit and expects a `422` naming the field and no new user. A positive control registers with exactly 100 and 255 characters and reads both back from the database. The tests were committed first, and both over-long cases failed with a 500 on the old code. 84 of 84 tests pass.
+
+**Lesson.** A length limit in the schema needs the same limit in the request model, or the database reports the caller's mistake as a server error.
+
+## INC-014: NUL character returned 500 on every endpoint
+
+- **Date:** 2026-12-23
+- **Severity:** Medium
+- **Type:** System defect + test gap
+- **Status:** Resolved
+
+**Trigger.** Found by the separate Java test suite, [java-test-automation](https://github.com/dannyc7765/java-test-automation), as its BUG_2. This repository's own tests did not catch it. The Java suite sends `\u0000` inside a username and a product id.
+
+**Impact.** `POST /users`, `POST /auth/token` and `POST /api/v1/orders/purchase` all returned a 500. Registration and login need no account, so anyone could fill the error log. Nothing was stored or charged.
+
+**Root cause.** JSON strings may contain NUL, but PostgreSQL text may not. The models accepted any string, and psycopg2 raised an error that nothing handled.
+
+**Fix.** A shared `StorableText` type in `src/models/text.py` refuses NUL. It is used for `username` and `email` at registration, `username` at login, and `product_id` on a purchase. Passwords are hashed and never sent to the database as text, so they are not restricted.
+
+**Verification.** `tests/functional/test_unstorable_text.py` sends a NUL in each of those four fields and expects a `422` naming the field, with no user created and nothing charged. The tests were committed first, and all four failed with a 500 on the old code. 84 of 84 tests pass.
+
+**Lesson.** Valid JSON is not always storable. Fields that reach the database need a type that knows what the database accepts.
 
 ---
 

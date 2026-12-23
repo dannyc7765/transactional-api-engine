@@ -2,9 +2,12 @@ from decimal import Decimal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.models.text import StorableText
+
 class UserCreateRequest(BaseModel):
-    username: str
-    email: str
+    # Lengths match the columns in init.sql.
+    username: StorableText = Field(max_length=100)
+    email: StorableText = Field(max_length=255)
     initial_deposit: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=2)
     password: str = Field(min_length=8, max_length=128)
 
@@ -18,7 +21,7 @@ class UserResponse(BaseModel):
 
 
 class TokenRequest(BaseModel):
-    username: str
+    username: StorableText
     password: str
 
     model_config = ConfigDict(extra="forbid")
