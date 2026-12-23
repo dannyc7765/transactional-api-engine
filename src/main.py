@@ -1,10 +1,12 @@
+import json
 import os
 from contextlib import asynccontextmanager, contextmanager
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import psycopg2
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
@@ -65,6 +67,18 @@ async def database_unavailable(request, exc):
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "Database unavailable, nothing was charged; retry"},
         headers={"Retry-After": "1"},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc):
+    # FastAPI's default repeats the submitted input, which can be a password or a value that cannot be encoded.
+    # json.dumps escapes non-ASCII text, so no text in an error can break the response.
+    errors = [{"loc": err["loc"], "msg": err["msg"], "type": err["type"]} for err in exc.errors()]
+    return Response(
+        content=json.dumps({"detail": errors}),
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        media_type="application/json",
     )
 
 
