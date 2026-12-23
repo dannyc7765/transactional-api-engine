@@ -48,21 +48,23 @@ Content-Type: application/json
 |------|---------|
 | `401` | Missing, malformed, expired or forged bearer token |
 | `429` | Purchase rate limit exceeded for this user (`Retry-After` set) |
-| `422` | Invalid body (unknown field, missing `product_id`, quantity outside 1 to 1000, a NUL character in `product_id`), an empty or over-long `Idempotency-Key`, or a key reused with a different body |
+| `422` | Invalid body (unknown field, missing `product_id`, quantity outside 1 to 1000, text that is not valid Unicode, a NUL character in `product_id`), an empty or over-long `Idempotency-Key`, or a key reused with a different body |
 | `404` | The token's user, or the product, does not exist |
 | `409` | Not enough stock for the requested quantity |
 | `402` | Not enough money in the wallet for price x quantity |
 | `201` | Order placed: wallet charged and stock reduced |
 | `503` | Database connection lost mid-request; nothing was charged (`Retry-After` set) |
 
-Insufficient funds is always `402`. `422` is kept for requests that fail validation. Nothing is charged for any response other than `201`. Other endpoints: `POST /users` returns `409` for a taken username or email and `422` for an over-long one, and `POST /auth/token` returns `401` for a wrong password or unknown user (the same response for both). Both return `422` for a NUL character in a username or email, which PostgreSQL cannot store.
+Insufficient funds is always `402`. `422` is kept for requests that fail validation. Nothing is charged for any response other than `201`. Other endpoints: `POST /users` returns `409` for a taken username or email and `422` for an over-long one, and `POST /auth/token` returns `401` for a wrong password or unknown user (the same response for both). Both return `422` for a NUL character in a username or email, which PostgreSQL cannot store, and for a username, email or password that is not valid Unicode.
+
+Each entry in a validation error's `detail` list has `loc`, `msg` and `type`. The submitted value is left out, so a rejected password is never sent back.
 
 ## Tests
 
-84 tests in three suites, selected by folder or marker (`pytest -m concurrency|functional|contract`):
+96 tests in three suites, selected by folder or marker (`pytest -m concurrency|functional|contract`):
 
 * **Concurrency (14):** many simultaneous purchases against one product or one wallet: no overselling (including multi-unit orders), no overdraw (10 concurrent $30 purchases on a $100 wallet give exactly 3 orders and a $10 balance), exactly one buyer charged when eight users race for one item, and 10 concurrent retries with one idempotency key giving one charge, one order and one `order_id`. One fault test kills the API's database connection with `pg_terminate_backend` after the wallet has been debited and before commit, then checks the wallet, stock and orders rolled back and the retry succeeds.
-* **Functional (61):** the purchase lifecycle, authentication (token issue, missing, malformed, expired, wrong-signature and `alg=none` tokens, and user A trying to spend user B's wallet), rate limiting, the status-code table above, request parsing, text the database cannot store, and database constraints. Every state-changing test checks the database directly, not just the HTTP status, and every rejection test checks that nothing changed.
+* **Functional (73):** the purchase lifecycle, authentication (token issue, missing, malformed, expired, wrong-signature and `alg=none` tokens, and user A trying to spend user B's wallet), rate limiting, the status-code table above, request parsing, text that is not valid Unicode or that the database cannot store, and database constraints. Every state-changing test checks the database directly, not just the HTTP status, and every rejection test checks that nothing changed.
 * **Contract (9):** request and response models reject unknown fields, wrong types and invalid enums, and the typed HTTP client raises its own errors on a dropped connection, a timeout and a response that does not match its model. These need no running services.
 
 Each test creates its own users and products and deletes them afterwards. Run everything the same way CI does:

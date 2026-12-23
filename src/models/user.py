@@ -2,7 +2,7 @@ from decimal import Decimal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.models.text import StorableText
+from src.models.text import StorableText, Utf8Text
 
 class UserCreateRequest(BaseModel):
     # Lengths match the columns in init.sql.
@@ -22,7 +22,7 @@ class UserResponse(BaseModel):
 
 class TokenRequest(BaseModel):
     username: StorableText
-    password: str
+    password: Utf8Text
 
     model_config = ConfigDict(extra="forbid")
 

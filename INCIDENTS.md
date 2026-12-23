@@ -28,6 +28,7 @@ Each entry follows the same structure: **Trigger, Impact, Root Cause, Mitigation
 | [INC-012](#inc-012-a-dropped-database-connection-returned-500-mid-purchase) | A dropped database connection returned 500 mid-purchase | Medium | System defect + test gap | Resolved |
 | [INC-013](#inc-013-over-long-username-or-email-returned-500) | Over-long username or email returned 500 | Medium | System defect + test gap | Resolved |
 | [INC-014](#inc-014-nul-character-returned-500-on-every-endpoint) | NUL character returned 500 on every endpoint | Medium | System defect + test gap | Resolved |
+| [INC-015](#inc-015-invalid-unicode-returned-500-on-every-endpoint) | Invalid Unicode returned 500 on every endpoint | Medium | System defect + test gap | Resolved |
 
 ---
 
@@ -432,7 +433,7 @@ While building the test, a second problem showed up: the purchase locked rows wi
 
 **Fix.** `username` has `max_length=100` and `email` has `max_length=255`, matching `init.sql`.
 
-**Verification.** `tests/functional/test_unstorable_text.py` sends one character over each limit and expects a `422` naming the field and no new user. A positive control registers with exactly 100 and 255 characters and reads both back from the database. The tests were committed first, and both over-long cases failed with a 500 on the old code. 84 of 84 tests pass.
+**Verification.** `tests/functional/test_unstorable_text.py` sends one character over each limit and expects a `422` naming the field and no new user. A positive control registers with exactly 100 and 255 characters and reads both back from the database. The tests were committed first, and both over-long cases failed with a 500 on the old code. 96 of 96 tests pass.
 
 **Lesson.** A length limit in the schema needs the same limit in the request model, or the database reports the caller's mistake as a server error.
 
@@ -449,11 +450,36 @@ While building the test, a second problem showed up: the purchase locked rows wi
 
 **Root cause.** JSON strings may contain NUL, but PostgreSQL text may not. The models accepted any string, and psycopg2 raised an error that nothing handled.
 
-**Fix.** A shared `StorableText` type in `src/models/text.py` refuses NUL. It is used for `username` and `email` at registration, `username` at login, and `product_id` on a purchase. Passwords are hashed and never sent to the database as text, so they are not restricted.
+**Fix.** A shared `StorableText` type in `src/models/text.py` refuses NUL. It is used for `username` and `email` at registration, `username` at login, and `product_id` on a purchase. Passwords are hashed and never sent to the database as text, so they may contain NUL.
 
-**Verification.** `tests/functional/test_unstorable_text.py` sends a NUL in each of those four fields and expects a `422` naming the field, with no user created and nothing charged. The tests were committed first, and all four failed with a 500 on the old code. 84 of 84 tests pass.
+**Verification.** `tests/functional/test_unstorable_text.py` sends a NUL in each of those four fields and expects a `422` naming the field, with no user created and nothing charged. The tests were committed first, and all four failed with a 500 on the old code. 96 of 96 tests pass.
 
 **Lesson.** Valid JSON is not always storable. Fields that reach the database need a type that knows what the database accepts.
+
+## INC-015: Invalid Unicode returned 500 on every endpoint
+
+- **Date:** 2026-12-23
+- **Severity:** Medium
+- **Type:** System defect + test gap
+- **Status:** Resolved
+
+**Trigger.** Found by a manual check while testing the fix for INC-013 and INC-014, not by the Java suite and not by this repository's tests. The check sent `"\ud800"`, half of a surrogate pair, at registration and login. A separate review then found that purchases failed too and identified the two causes below.
+
+**Impact.** All three endpoints returned a 500. Registration and login need no account, so anyone could fill the error log. Nothing was stored or charged.
+
+**Root cause.** JSON can carry half of a surrogate pair, but UTF-8 cannot encode it. Two places failed:
+
+- **The error response.** Validation usually refused the text, but FastAPI's default 422 body repeats the submitted input, and Starlette failed to encode it. A purchase with a quantity of `NaN` failed in the same place, because the response could not repeat that value either.
+- **The login password.** `TokenRequest.password` had no constraint, so the text passed validation and failed when `verify_password` encoded it.
+
+**Fix.**
+
+- A handler for validation errors returns the same status and `detail` list, with only `loc`, `msg` and `type` in each error. It writes the body as ASCII JSON, so no text in an error can break the response. Rejected passwords are no longer sent back to the caller.
+- `TokenRequest.password` uses a new `Utf8Text` type, which refuses text that cannot be encoded.
+
+**Verification.** `tests/functional/test_invalid_unicode.py` sends the text in every string field of the three endpoints, and in the value and the name of an unknown purchase field. Each expects a `422` naming the field (or the body, when the field name itself is invalid), with no user created and nothing charged. The tests were committed first, and all eight of these cases failed with a 500 on the old code, as did the `NaN` case. Positive controls register and log in with emoji and accented letters. 96 of 96 tests pass.
+
+**Lesson.** The error path handles the worst input, so it needs hostile tests too. An error response should not repeat what it was sent.
 
 ---
 
